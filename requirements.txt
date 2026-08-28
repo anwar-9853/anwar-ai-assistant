@@ -1,0 +1,9 @@
+gradio
+openai
+python-dotenv
+requests
+pypdf
+faster-whisper
+mlflow
+fastapi
+uvicorn

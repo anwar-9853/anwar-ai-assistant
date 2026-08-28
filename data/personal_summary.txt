@@ -1,0 +1,7 @@
+I am a Biomedical Engineering student at Addis Ababa University with a strong focus on Artificial Intelligence, Machine Learning, and AI engineering. I have been building practical ML and AI applications, ranging from medical computer vision and NLP models to production-oriented AI agents and APIs. My projects include a brain tumor MRI classification model, left-ventricle segmentation using U-Net, and an SMS spam detection system using Bi-LSTM and Universal Sentence Encoder.
+
+More recently, I have been focusing on LLM and agentic AI development, building applications with LangChain, LangGraph, OpenAI-compatible APIs, Gemini, and OpenRouter. I built a LangGraph weather AI agent with tool calling and a Streamlit interface, then containerized the backend with Docker and FastAPI and worked on deploying it to AWS EC2. I am also exploring RAG pipelines, vector databases, prompt/context engineering, and AI-powered automation.
+
+
+I enjoy taking AI projects beyond experimentation—connecting models to APIs, building usable interfaces, containerizing applications, and deploying them as real services. My goal is to grow as an AI/ML Engineer by working on real-world problems and building reliable AI systems that create practical value.
+along side working and deploying machine learning application i have my own telegram channel that i share different opportunities like internships, production ready learning platform and differnt tech resource like frontier AI tools how they can leavrage those tools to align the current fast growing tech world  

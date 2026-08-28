@@ -18,4 +18,4 @@ audio_outputs/
 
 # Logs
 *.log
-"@ | Set-Content .gitignore
+"@ | Set-Content .gitignore.env

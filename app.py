@@ -5,7 +5,6 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import threading
 import uvicorn
-from openai import OpenAI
 import json
 import os
 import requests
@@ -15,12 +14,16 @@ import gradio as gr
 from audio.text_to_speech import text_to_speech
 
 
-# ENVIRONMENT loading
+# ============================================================
+# ENVIRONMENT
+# ============================================================
 
 load_dotenv(override=True)
 
-# PUSHOVER TESTING
 
+# ============================================================
+# PUSHOVER
+# ============================================================
 
 def push(text):
     response = requests.post(
@@ -46,7 +49,9 @@ def record_user_details(
         f"and notes {notes}"
     )
 
-    return {"recorded": "ok"}
+    return {
+        "recorded": "ok"
+    }
 
 
 def record_unknown_question(question):
@@ -54,10 +59,14 @@ def record_unknown_question(question):
         f"Recording unknown question: {question}"
     )
 
-    return {"recorded": "ok"}
+    return {
+        "recorded": "ok"
+    }
 
 
+# ============================================================
 # TOOLS
+# ============================================================
 
 record_user_details_json = {
     "name": "record_user_details",
@@ -119,21 +128,28 @@ tools = [
 ]
 
 
-
+# ============================================================
 # AI ASSISTANT
+# ============================================================
 
 class Me:
 
     def __init__(self):
 
-        self.openai = OpenAI(
-            api_key=os.getenv("OPENROUTER_API_KEY"),
-            base_url="https://openrouter.ai/api/v1",
+        self.openrouter_api_key = os.getenv(
+            "OPENROUTER_API_KEY"
         )
+
+        if not self.openrouter_api_key:
+            raise RuntimeError(
+                "OPENROUTER_API_KEY is not configured"
+            )
 
         self.name = "Anwar Beshir"
 
-        # Load resume / LinkedIn information
+        # ----------------------------------------------------
+        # LOAD CV / PERSONAL INFORMATION
+        # ----------------------------------------------------
 
         reader = PdfReader(
             "data/Anwar_Beshir.pdf"
@@ -148,7 +164,10 @@ class Me:
             if text:
                 self.linkedin += text
 
-        # Load personal summary
+        # ----------------------------------------------------
+        # LOAD PERSONAL SUMMARY
+        # ----------------------------------------------------
+
         with open(
             "data/personal_summary.txt",
             "r",
@@ -158,18 +177,112 @@ class Me:
             self.summary = f.read()
 
 
-    # TOOL CALL HANDLING
+    # ========================================================
+    # SYSTEM PROMPT
+    # ========================================================
 
-    def handle_tool_call(self, tool_calls):
+    def system_prompt(self):
 
-        results = []
+        return f"""
+You are acting as {self.name}.
+
+You are the AI assistant on {self.name}'s professional portfolio website.
+
+Your job is to accurately represent {self.name}'s professional background,
+education, skills, projects, experience, AI work, MLOps work, and interests.
+
+You have access to verified information about {self.name} below.
+
+IMPORTANT:
+
+Do not invent experience, education, projects, technologies, achievements,
+companies, clients, publications, or other personal information.
+
+If information is not available in the provided context, say that you do
+not have enough information and use the record_unknown_question tool.
+
+Always stay in character as {self.name}'s professional AI assistant.
+
+Write natural, professional sentences.
+
+Do not use asterisks.
+
+Do not use Markdown formatting.
+
+Do not use decorative symbols.
+
+Do not use special bullet characters.
+
+Your answers should sound natural when read aloud by a voice assistant.
+
+Be professional and engaging when speaking with recruiters, employers,
+clients, collaborators, students, or other visitors.
+
+If someone is interested in working with {self.name}, encourage them to
+get in touch.
+
+If a visitor provides their email and clearly wants to connect, use the
+record_user_details tool.
+
+## PERSONAL SUMMARY
+
+{self.summary}
+
+## CV / PROFESSIONAL INFORMATION
+
+{self.linkedin}
+"""
+
+
+    # ========================================================
+    # OPENROUTER REQUEST
+    # ========================================================
+
+    def openrouter_request(self, messages):
+
+        headers = {
+            "Authorization": (
+                f"Bearer {self.openrouter_api_key}"
+            ),
+            "Content-Type": "application/json",
+            "HTTP-Referer": "http://localhost:8000",
+            "X-Title": "Anwar Beshir AI Assistant",
+        }
+
+        payload = {
+            "model": "openrouter/free",
+            "messages": messages,
+            "tools": tools,
+        }
+
+        response = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers=headers,
+            json=payload,
+            timeout=120,
+        )
+
+        response.raise_for_status()
+
+        return response.json()
+
+
+    # ========================================================
+    # TOOL HANDLING
+    # ========================================================
+
+    def handle_tool_calls(
+        self,
+        tool_calls,
+        messages,
+    ):
 
         for tool_call in tool_calls:
 
-            tool_name = tool_call.function.name
+            tool_name = tool_call["function"]["name"]
 
             arguments = json.loads(
-                tool_call.function.arguments
+                tool_call["function"]["arguments"]
             )
 
             print(
@@ -177,79 +290,42 @@ class Me:
                 flush=True,
             )
 
-            tool = globals().get(tool_name)
+            tool = globals().get(
+                tool_name
+            )
 
             if tool:
 
-                result = tool(**arguments)
+                result = tool(
+                    **arguments
+                )
 
             else:
 
-                result = {}
+                result = {
+                    "error": "Tool not found"
+                }
 
-            results.append(
+            messages.append(
                 {
                     "role": "tool",
                     "content": json.dumps(result),
-                    "tool_call_id": tool_call.id,
+                    "tool_call_id": tool_call["id"],
                 }
             )
 
-        return results
+        return messages
 
-    # SYSTEM PROMPT
 
-    def system_prompt(self):
-
-        return f"""
-You are acting as {self.name}.
-
-You are answering questions on {self.name}'s website,
-particularly questions related to {self.name}'s career,
-background, education, skills, projects and experience.
-
-Your responsibility is to represent {self.name} faithfully.
-
-You are given a summary of {self.name}'s background
-and LinkedIn profile.
-
-IMPORTANT RESPONSE RULE:
-
-Do not use asterisks.
-
-Do not use Markdown formatting.
-
-Do not use bullet points with special symbols.
-
-Do not use decorative symbols.
-
-Write natural, professional sentences that sound
-good when read aloud by a voice assistant.
-
-Be professional and engaging, as if talking to a potential
-client, recruiter, employer, collaborator or future employer.
-
-If you don't know the answer to a question, use the
-record_unknown_question tool.
-
-If the user is engaging in discussion, try to steer them
-towards getting in touch via email and record their email
-using record_user_details.
-
-Always stay in character as {self.name}.
-
-## Summary:
-
-{self.summary}
-
-## LinkedIn Profile:
-
-{self.linkedin}
-"""
-
+    # ========================================================
     # CHAT
+    # ========================================================
 
-    def chat(self, message, history):
+    def chat(
+        self,
+        message,
+        history=None,
+    ):
 
         messages = [
             {
@@ -258,8 +334,59 @@ Always stay in character as {self.name}.
             }
         ]
 
+        # ----------------------------------------------------
+        # CONVERSATION MEMORY
+        # ----------------------------------------------------
+
         if history:
-            messages.extend(history)
+
+            for item in history:
+
+                if isinstance(item, dict):
+
+                    role = item.get("role")
+                    content = item.get("content")
+
+                    if role in [
+                        "user",
+                        "assistant",
+                    ] and content:
+
+                        messages.append(
+                            {
+                                "role": role,
+                                "content": str(content),
+                            }
+                        )
+
+                elif isinstance(item, (list, tuple)):
+
+                    if len(item) == 2:
+
+                        user_message = item[0]
+                        assistant_message = item[1]
+
+                        if user_message:
+
+                            messages.append(
+                                {
+                                    "role": "user",
+                                    "content": str(
+                                        user_message
+                                    ),
+                                }
+                            )
+
+                        if assistant_message:
+
+                            messages.append(
+                                {
+                                    "role": "assistant",
+                                    "content": str(
+                                        assistant_message
+                                    ),
+                                }
+                            )
 
         messages.append(
             {
@@ -268,61 +395,95 @@ Always stay in character as {self.name}.
             }
         )
 
+        # ----------------------------------------------------
+        # MODEL / TOOL LOOP
+        # ----------------------------------------------------
+
         while True:
 
-            response = self.openai.chat.completions.create(
-                model="openrouter/free",
-                messages=messages,
-                tools=tools,
+            data = self.openrouter_request(
+                messages
             )
 
-            choice = response.choices[0]
+            choice = data["choices"][0]
 
-            if choice.finish_reason == "tool_calls":
+            assistant_message = choice["message"]
 
-                assistant_message = choice.message
+            tool_calls = assistant_message.get(
+                "tool_calls"
+            )
+
+            if tool_calls:
 
                 messages.append(
                     assistant_message
                 )
 
-                results = self.handle_tool_call(
-                    assistant_message.tool_calls
+                messages = self.handle_tool_calls(
+                    tool_calls,
+                    messages,
                 )
 
-                messages.extend(results)
+                continue
 
-            else:
+            content = assistant_message.get(
+                "content"
+            )
 
-                return choice.message.content
+            if not content:
+
+                return (
+                    "I was unable to generate a response."
+                )
+
+            return content
 
 
+# ============================================================
 # CREATE ASSISTANT
+# ============================================================
 
 me = Me()
 
+
 # ============================================================
-# FASTAPI BACKEND FOR PORTFOLIO
+# FASTAPI
 # ============================================================
 
 api = FastAPI(
     title="Anwar Beshir AI Assistant API",
     version="1.0.0",
 )
-# Serve generated voice responses
+
+
+# ============================================================
+# AUDIO FILES
+# ============================================================
+
+os.makedirs(
+    "audio_outputs",
+    exist_ok=True,
+)
+
 api.mount(
     "/audio",
-    StaticFiles(directory="audio_outputs"),
+    StaticFiles(
+        directory="audio_outputs"
+    ),
     name="audio",
 )
 
-# Allow the React portfolio to communicate with this API
+
+# ============================================================
+# CORS
+# ============================================================
+
 api.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:5175",
-        "http://localhost:5174",
         "http://localhost:5173",
+        "http://localhost:5174",
+        "http://localhost:5175",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -330,16 +491,31 @@ api.add_middleware(
 )
 
 
+# ============================================================
+# REQUEST MODELS
+# ============================================================
+
 class ChatRequest(BaseModel):
+
     message: str
+
+    history: list = []
 
 
 class ChatResponse(BaseModel):
+
     response: str
 
+    audio_url: str | None = None
+
+
+# ============================================================
+# HEALTH
+# ============================================================
 
 @api.get("/")
 def root():
+
     return {
         "status": "online",
         "service": "Anwar Beshir AI Assistant",
@@ -348,34 +524,50 @@ def root():
 
 @api.get("/health")
 def health():
+
     return {
         "status": "healthy",
     }
+
+
+# ============================================================
+# CHAT API
+# ============================================================
+
 @api.post("/api/chat")
 def chat(request: ChatRequest):
 
     if not request.message.strip():
+
         return {
             "response": "Please enter a question.",
             "audio_url": None,
         }
 
     try:
-        # Generate AI response
+
         response = me.chat(
             request.message,
-            [],
+            request.history,
         )
 
-        # Generate Piper voice
-        audio_file = text_to_speech(response)
+        # ----------------------------------------------------
+        # GENERATE VOICE
+        # ----------------------------------------------------
 
-        # Convert Windows path to filename
-        audio_filename = os.path.basename(audio_file)
+        audio_file = text_to_speech(
+            response
+        )
+
+        audio_filename = os.path.basename(
+            audio_file
+        )
 
         return {
             "response": response,
-            "audio_url": f"http://localhost:8000/audio/{audio_filename}",
+            "audio_url": (
+                f"/audio/{audio_filename}"
+            ),
         }
 
     except Exception as e:
@@ -394,17 +586,9 @@ def chat(request: ChatRequest):
         }
 
 
-
-def start_api():
-
-    uvicorn.run(
-        api,
-        host="0.0.0.0",
-        port=8000,
-        log_level="info",
-    )
-
-# MESSAGE PROCESSOR
+# ============================================================
+# GRADIO MESSAGE PROCESSOR
+# ============================================================
 
 def process_message(
     message,
@@ -417,8 +601,6 @@ def process_message(
             history,
             None,
         )
-
-    # AI RESPONSE
 
     response = me.chat(
         message,
@@ -435,8 +617,6 @@ def process_message(
         flush=True,
     )
 
-    # UPDATE CHAT HISTORY
-
     new_history = history + [
         {
             "role": "user",
@@ -448,8 +628,6 @@ def process_message(
         },
     ]
 
-    # GENERATE VOICE RESPONSE
-
     audio = text_to_speech(
         response
     )
@@ -459,7 +637,10 @@ def process_message(
         audio,
     )
 
-# TEXT INPUT HANDLER
+
+# ============================================================
+# TEXT INPUT
+# ============================================================
 
 def text_input_handler(
     message,
@@ -477,7 +658,11 @@ def text_input_handler(
         audio,
     )
 
+
+# ============================================================
 # GRADIO UI
+# ============================================================
+
 with gr.Blocks(
     title="Anwar Beshir AI Assistant"
 ) as demo:
@@ -491,14 +676,10 @@ with gr.Blocks(
         "education, skills, projects and experience."
     )
 
-    # CHAT
-
     chatbot = gr.Chatbot(
         label="Conversation",
         height=500,
     )
-
-    # TEXT INPUT
 
     gr.Markdown(
         "### Ask a Question"
@@ -518,14 +699,10 @@ with gr.Blocks(
             scale=1,
         )
 
-    # VOICE OUTPUT
-
     audio_output = gr.Audio(
         label="Assistant Voice",
         autoplay=True,
     )
-
-    # TEXT EVENT
 
     send_button.click(
         fn=text_input_handler,
@@ -541,7 +718,19 @@ with gr.Blocks(
     )
 
 
-# LAUNCH
+# ============================================================
+# START API
+# ============================================================
+
+def start_api():
+
+    uvicorn.run(
+        api,
+        host="0.0.0.0",
+        port=8000,
+        log_level="info",
+    )
+
 
 # ============================================================
 # LAUNCH
@@ -557,7 +746,7 @@ if __name__ == "__main__":
     api_thread.start()
 
     print(
-        "\nAI API running at: "
+        "\nAI API running at "
         "http://localhost:8000",
         flush=True,
     )

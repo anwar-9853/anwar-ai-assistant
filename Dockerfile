@@ -25,9 +25,8 @@ RUN mkdir -p /app/audio_outputs
 
 # Piper executable
 RUN pip install --no-cache-dir piper-tts
+# Render web service port
+EXPOSE 10000
 
-# Expose FastAPI port
-EXPOSE 8000
-
-# Start FastAPI
-CMD ["uvicorn", "app:api", "--host", "0.0.0.0", "--port", "8000"]
+# Start FastAPI using Render's assigned port
+CMD ["sh", "-c", "uvicorn app:api --host 0.0.0.0 --port ${PORT:-10000}"]

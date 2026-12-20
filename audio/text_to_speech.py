@@ -91,14 +91,61 @@ def text_to_speech(text):
     # --------------------------------------------------------
     # Run Piper
     # --------------------------------------------------------
+        # --------------------------------------------------------
+    # Run Piper
+    # --------------------------------------------------------
 
-    result = subprocess.run(
-        command,
-        input=text,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        capture_output=True,
+    try:
+        result = subprocess.run(
+            command,
+            input=text + "\n",
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=120,
+        )
+
+    except subprocess.TimeoutExpired:
+        print(
+            "Piper error: process timed out",
+            flush=True,
+        )
+        raise RuntimeError(
+            "Piper text-to-speech timed out."
+        )
+
+    except Exception as e:
+        print(
+            f"Piper subprocess exception: {repr(e)}",
+            flush=True,
+        )
+        raise RuntimeError(
+            "Piper text-to-speech could not start."
+        )
+
+    # --------------------------------------------------------
+    # Diagnostic output
+    # --------------------------------------------------------
+
+    print(
+        f"Piper return code: {result.returncode}",
+        flush=True,
+    )
+
+    print(
+        f"Piper stdout: {result.stdout}",
+        flush=True,
+    )
+
+    print(
+        f"Piper stderr: {result.stderr}",
+        flush=True,
+    )
+
+    print(
+        f"Piper output file: {output_file}",
+        flush=True,
     )
 
     # --------------------------------------------------------
@@ -106,15 +153,22 @@ def text_to_speech(text):
     # --------------------------------------------------------
 
     if result.returncode != 0:
-
-        print(
-            "Piper error:",
-            result.stderr,
-            flush=True,
+        raise RuntimeError(
+            f"Piper failed with return code {result.returncode}"
         )
 
+    # --------------------------------------------------------
+    # Verify WAV file
+    # --------------------------------------------------------
+
+    if not os.path.exists(output_file):
         raise RuntimeError(
-            "Piper text-to-speech failed."
+            "Piper finished but did not create the WAV file."
+        )
+
+    if os.path.getsize(output_file) == 0:
+        raise RuntimeError(
+            "Piper created an empty WAV file."
         )
 
     return output_file

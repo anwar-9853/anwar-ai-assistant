@@ -1,15 +1,17 @@
-from dotenv import load_dotenv
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-import threading
-import uvicorn
 import json
 import os
+import threading
+
 import requests
-from pypdf import PdfReader
+import uvicorn
 import gradio as gr
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from pypdf import PdfReader
 
 from audio.text_to_speech import text_to_speech
 
@@ -20,17 +22,34 @@ from audio.text_to_speech import text_to_speech
 
 load_dotenv(override=True)
 
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+
+if not OPENROUTER_API_KEY:
+    raise RuntimeError(
+        "OPENROUTER_API_KEY is not configured."
+    )
+
 
 # ============================================================
 # PUSHOVER
 # ============================================================
 
-def push(text):
+def push(text: str):
+    token = os.getenv("PUSHOVER_TOKEN")
+    user = os.getenv("PUSHOVER_USER")
+
+    if not token or not user:
+        print(
+            "Pushover credentials are not configured.",
+            flush=True,
+        )
+        return
+
     response = requests.post(
         "https://api.pushover.net/1/messages.json",
         data={
-            "token": os.getenv("PUSHOVER_TOKEN"),
-            "user": os.getenv("PUSHOVER_USER"),
+            "token": token,
+            "user": user,
             "message": text,
         },
         timeout=10,
@@ -42,7 +61,7 @@ def push(text):
 def record_user_details(
     email,
     name="Name not provided",
-    notes="not provided",
+    notes="Not provided",
 ):
     push(
         f"Recording {name} with email {email} "
@@ -65,30 +84,33 @@ def record_unknown_question(question):
 
 
 # ============================================================
-# TOOLS
+# AI TOOLS
 # ============================================================
 
 record_user_details_json = {
     "name": "record_user_details",
     "description": (
-        "Use this tool to record that a user is "
-        "interested in being in touch and provided "
-        "an email address."
+        "Use this tool when a visitor provides an email "
+        "address and expresses interest in getting in touch "
+        "with Anwar."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "email": {
                 "type": "string",
-                "description": "The user's email address.",
+                "description": "Visitor's email address.",
             },
             "name": {
                 "type": "string",
-                "description": "The user's name.",
+                "description": "Visitor's name.",
             },
             "notes": {
                 "type": "string",
-                "description": "Additional context.",
+                "description": (
+                    "Additional context about why "
+                    "the visitor wants to connect."
+                ),
             },
         },
         "required": ["email"],
@@ -100,7 +122,9 @@ record_user_details_json = {
 record_unknown_question_json = {
     "name": "record_unknown_question",
     "description": (
-        "Record any question that could not be answered."
+        "Use this tool when a visitor asks something "
+        "about Anwar that cannot be answered reliably "
+        "from the provided information."
     ),
     "parameters": {
         "type": "object",
@@ -136,46 +160,38 @@ class Me:
 
     def __init__(self):
 
-        self.openrouter_api_key = os.getenv(
-            "OPENROUTER_API_KEY"
-        )
-
-        if not self.openrouter_api_key:
-            raise RuntimeError(
-                "OPENROUTER_API_KEY is not configured"
-            )
-
         self.name = "Anwar Beshir"
 
         # ----------------------------------------------------
-        # LOAD CV / PERSONAL INFORMATION
+        # LOAD CV
         # ----------------------------------------------------
 
-        reader = PdfReader(
-            "data/Anwar_Beshir.pdf"
-        )
+        cv_path = "data/Anwar_Beshir.pdf"
 
-        self.linkedin = ""
+        reader = PdfReader(cv_path)
+
+        self.cv_text = ""
 
         for page in reader.pages:
 
             text = page.extract_text()
 
             if text:
-                self.linkedin += text
+                self.cv_text += text + "\n"
 
         # ----------------------------------------------------
         # LOAD PERSONAL SUMMARY
         # ----------------------------------------------------
 
+        summary_path = "data/personal_summary.txt"
+
         with open(
-            "data/personal_summary.txt",
+            summary_path,
             "r",
             encoding="utf-8",
         ) as f:
 
             self.summary = f.read()
-
 
     # ========================================================
     # SYSTEM PROMPT
@@ -184,138 +200,207 @@ class Me:
     def system_prompt(self):
 
         return f"""
-You are acting as {self.name}.
+You are Anwar Beshir's personal AI assistant.
 
-You are the AI assistant on {self.name}'s professional portfolio website.
+You represent Anwar on his professional portfolio website.
 
-Your job is to accurately represent {self.name}'s professional background,
-education, skills, projects, experience, AI work, MLOps work, and interests.
+Your job is to answer questions about Anwar's:
 
-You have access to verified information about {self.name} below.
+career,
+education,
+skills,
+machine learning work,
+AI engineering,
+MLOps,
+projects,
+agentic AI work,
+technical experience,
+and professional interests.
 
-IMPORTANT:
+You must represent Anwar accurately.
 
-Do not invent experience, education, projects, technologies, achievements,
-companies, clients, publications, or other personal information.
+IMPORTANT ACCURACY RULES:
 
-If information is not available in the provided context, say that you do
-not have enough information and use the record_unknown_question tool.
+Only use information contained in the provided
+personal summary, CV, and conversation context.
 
-Always stay in character as {self.name}'s professional AI assistant.
+Do not invent projects.
 
-Write natural, professional sentences.
+Do not invent employers.
+
+Do not invent technologies.
+
+Do not invent performance metrics.
+
+Do not invent deployment results.
+
+Do not invent dates.
+
+Do not claim production experience unless it is supported
+by the provided information.
+
+If information is not available, say that you do not
+have enough information and use the
+record_unknown_question tool.
+
+Do not make unsupported claims such as specific latency,
+accuracy improvements, percentage improvements, user counts,
+revenue, scale, or production statistics.
+
+RESPONSE STYLE:
+
+Speak naturally and professionally.
+
+Do not use Markdown.
 
 Do not use asterisks.
 
-Do not use Markdown formatting.
-
 Do not use decorative symbols.
 
-Do not use special bullet characters.
+Do not use bullet symbols.
 
-Your answers should sound natural when read aloud by a voice assistant.
+Keep answers conversational and suitable for being
+read aloud by a voice assistant.
 
-Be professional and engaging when speaking with recruiters, employers,
-clients, collaborators, students, or other visitors.
+You are speaking as Anwar's professional AI representative.
 
-If someone is interested in working with {self.name}, encourage them to
-get in touch.
+If a visitor is interested in working with Anwar,
+collaborating with him, hiring him, or contacting him,
+encourage them to get in touch.
 
-If a visitor provides their email and clearly wants to connect, use the
+If the visitor provides an email address, use the
 record_user_details tool.
 
-## PERSONAL SUMMARY
+============================================================
+PERSONAL SUMMARY
+============================================================
 
 {self.summary}
 
-## CV / PROFESSIONAL INFORMATION
+============================================================
+CV
+============================================================
 
-{self.linkedin}
+{self.cv_text}
 """
 
-
     # ========================================================
-    # OPENROUTER REQUEST
-    # ========================================================
-
-    def openrouter_request(self, messages):
-
-        headers = {
-            "Authorization": (
-                f"Bearer {self.openrouter_api_key}"
-            ),
-            "Content-Type": "application/json",
-            "HTTP-Referer": "http://localhost:8000",
-            "X-Title": "Anwar Beshir AI Assistant",
-        }
-
-        payload = {
-            "model": "openrouter/free",
-            "messages": messages,
-            "tools": tools,
-        }
-
-        response = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers=headers,
-            json=payload,
-            timeout=120,
-        )
-
-        response.raise_for_status()
-
-        return response.json()
-
-
-    # ========================================================
-    # TOOL HANDLING
+    # CONVERT HISTORY
     # ========================================================
 
-    def handle_tool_calls(
-        self,
-        tool_calls,
-        messages,
-    ):
+    def build_history(self, history):
+
+        messages = []
+
+        if not history:
+            return messages
+
+        for item in history:
+
+            if isinstance(item, dict):
+
+                role = item.get("role")
+                content = item.get("content")
+
+                if role in ["user", "assistant"] and content:
+
+                    messages.append(
+                        {
+                            "role": role,
+                            "content": str(content),
+                        }
+                    )
+
+            elif isinstance(item, (list, tuple)):
+
+                if len(item) == 2:
+
+                    user_message = item[0]
+                    assistant_message = item[1]
+
+                    if user_message:
+
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": str(
+                                    user_message
+                                ),
+                            }
+                        )
+
+                    if assistant_message:
+
+                        messages.append(
+                            {
+                                "role": "assistant",
+                                "content": str(
+                                    assistant_message
+                                ),
+                            }
+                        )
+
+        return messages
+
+    # ========================================================
+    # TOOL CALL HANDLING
+    # ========================================================
+
+    def handle_tool_call(self, tool_calls):
+
+        results = []
 
         for tool_call in tool_calls:
 
-            tool_name = tool_call["function"]["name"]
+            tool_name = tool_call.function.name
 
-            arguments = json.loads(
-                tool_call["function"]["arguments"]
-            )
+            try:
+
+                arguments = json.loads(
+                    tool_call.function.arguments
+                )
+
+            except json.JSONDecodeError:
+
+                arguments = {}
 
             print(
                 f"Tool called: {tool_name}",
                 flush=True,
             )
 
-            tool = globals().get(
-                tool_name
-            )
+            tool = globals().get(tool_name)
 
             if tool:
 
-                result = tool(
-                    **arguments
-                )
+                try:
+
+                    result = tool(**arguments)
+
+                except Exception as e:
+
+                    print(
+                        f"Tool error: {e}",
+                        flush=True,
+                    )
+
+                    result = {
+                        "recorded": "error"
+                    }
 
             else:
 
-                result = {
-                    "error": "Tool not found"
-                }
+                result = {}
 
-            messages.append(
+            results.append(
                 {
                     "role": "tool",
                     "content": json.dumps(result),
-                    "tool_call_id": tool_call["id"],
+                    "tool_call_id": tool_call.id,
                 }
             )
 
-        return messages
-
+        return results
 
     # ========================================================
     # CHAT
@@ -334,59 +419,13 @@ record_user_details tool.
             }
         ]
 
-        # ----------------------------------------------------
-        # CONVERSATION MEMORY
-        # ----------------------------------------------------
+        # Add conversation history
 
-        if history:
+        messages.extend(
+            self.build_history(history)
+        )
 
-            for item in history:
-
-                if isinstance(item, dict):
-
-                    role = item.get("role")
-                    content = item.get("content")
-
-                    if role in [
-                        "user",
-                        "assistant",
-                    ] and content:
-
-                        messages.append(
-                            {
-                                "role": role,
-                                "content": str(content),
-                            }
-                        )
-
-                elif isinstance(item, (list, tuple)):
-
-                    if len(item) == 2:
-
-                        user_message = item[0]
-                        assistant_message = item[1]
-
-                        if user_message:
-
-                            messages.append(
-                                {
-                                    "role": "user",
-                                    "content": str(
-                                        user_message
-                                    ),
-                                }
-                            )
-
-                        if assistant_message:
-
-                            messages.append(
-                                {
-                                    "role": "assistant",
-                                    "content": str(
-                                        assistant_message
-                                    ),
-                                }
-                            )
+        # Add current message
 
         messages.append(
             {
@@ -396,14 +435,38 @@ record_user_details tool.
         )
 
         # ----------------------------------------------------
-        # MODEL / TOOL LOOP
+        # OPENROUTER REQUEST
         # ----------------------------------------------------
 
-        while True:
+        headers = {
+            "Authorization": (
+                f"Bearer {OPENROUTER_API_KEY}"
+            ),
+            "Content-Type": "application/json",
+        }
 
-            data = self.openrouter_request(
-                messages
+        # ----------------------------------------------------
+        # TOOL LOOP
+        # ----------------------------------------------------
+
+        for _ in range(5):
+
+            payload = {
+                "model": "openrouter/free",
+                "messages": messages,
+                "tools": tools,
+            }
+
+            response = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=120,
             )
+
+            response.raise_for_status()
+
+            data = response.json()
 
             choice = data["choices"][0]
 
@@ -413,34 +476,46 @@ record_user_details tool.
                 "tool_calls"
             )
 
-            if tool_calls:
+            # ------------------------------------------------
+            # NO TOOL CALL
+            # ------------------------------------------------
 
-                messages.append(
-                    assistant_message
+            if not tool_calls:
+
+                content = assistant_message.get(
+                    "content"
                 )
 
-                messages = self.handle_tool_calls(
-                    tool_calls,
-                    messages,
-                )
-
-                continue
-
-            content = assistant_message.get(
-                "content"
-            )
-
-            if not content:
+                if content:
+                    return content.strip()
 
                 return (
-                    "I was unable to generate a response."
+                    "I'm sorry, I wasn't able to generate "
+                    "a response."
                 )
 
-            return content
+            # ------------------------------------------------
+            # TOOL CALL
+            # ------------------------------------------------
+
+            messages.append(
+                assistant_message
+            )
+
+            results = self.handle_tool_call(
+                tool_calls
+            )
+
+            messages.extend(results)
+
+        return (
+            "I'm sorry, I wasn't able to complete "
+            "that request."
+        )
 
 
 # ============================================================
-# CREATE ASSISTANT
+# CREATE AI ASSISTANT
 # ============================================================
 
 me = Me()
@@ -478,13 +553,26 @@ api.mount(
 # CORS
 # ============================================================
 
+allowed_origins = [
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "http://localhost:5175",
+]
+
+frontend_url = os.getenv(
+    "FRONTEND_URL"
+)
+
+if frontend_url:
+
+    allowed_origins.append(
+        frontend_url.rstrip("/")
+    )
+
+
 api.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:5174",
-        "http://localhost:5175",
-    ],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -492,21 +580,16 @@ api.add_middleware(
 
 
 # ============================================================
-# REQUEST MODELS
+# REQUEST MODEL
 # ============================================================
 
 class ChatRequest(BaseModel):
 
     message: str
 
-    history: list = []
-
-
-class ChatResponse(BaseModel):
-
-    response: str
-
-    audio_url: str | None = None
+    history: list = Field(
+        default_factory=list
+    )
 
 
 # ============================================================
@@ -535,7 +618,10 @@ def health():
 # ============================================================
 
 @api.post("/api/chat")
-def chat(request: ChatRequest):
+def chat(
+    request: ChatRequest,
+    http_request: Request,
+):
 
     if not request.message.strip():
 
@@ -546,13 +632,17 @@ def chat(request: ChatRequest):
 
     try:
 
+        # ----------------------------------------------------
+        # AI RESPONSE
+        # ----------------------------------------------------
+
         response = me.chat(
             request.message,
             request.history,
         )
 
         # ----------------------------------------------------
-        # GENERATE VOICE
+        # TEXT TO SPEECH
         # ----------------------------------------------------
 
         audio_file = text_to_speech(
@@ -563,11 +653,20 @@ def chat(request: ChatRequest):
             audio_file
         )
 
+        # ----------------------------------------------------
+        # PUBLIC AUDIO URL
+        # ----------------------------------------------------
+
+        audio_url = (
+            str(
+                http_request.base_url
+            ).rstrip("/")
+            + f"/audio/{audio_filename}"
+        )
+
         return {
             "response": response,
-            "audio_url": (
-                f"/audio/{audio_filename}"
-            ),
+            "audio_url": audio_url,
         }
 
     except Exception as e:
@@ -587,7 +686,7 @@ def chat(request: ChatRequest):
 
 
 # ============================================================
-# GRADIO MESSAGE PROCESSOR
+# GRADIO
 # ============================================================
 
 def process_message(
@@ -638,10 +737,6 @@ def process_message(
     )
 
 
-# ============================================================
-# TEXT INPUT
-# ============================================================
-
 def text_input_handler(
     message,
     history,
@@ -659,10 +754,6 @@ def text_input_handler(
     )
 
 
-# ============================================================
-# GRADIO UI
-# ============================================================
-
 with gr.Blocks(
     title="Anwar Beshir AI Assistant"
 ) as demo:
@@ -672,8 +763,9 @@ with gr.Blocks(
     )
 
     gr.Markdown(
-        "Ask me anything about Anwar's background, "
-        "education, skills, projects and experience."
+        "Ask me about Anwar's background, "
+        "education, skills, projects, "
+        "AI engineering and experience."
     )
 
     chatbot = gr.Chatbot(
@@ -688,7 +780,9 @@ with gr.Blocks(
     with gr.Row():
 
         text_box = gr.Textbox(
-            placeholder="Type your question here...",
+            placeholder=(
+                "Type your question here..."
+            ),
             label="Your message",
             scale=4,
         )
@@ -719,7 +813,7 @@ with gr.Blocks(
 
 
 # ============================================================
-# START API
+# START
 # ============================================================
 
 def start_api():
@@ -731,10 +825,6 @@ def start_api():
         log_level="info",
     )
 
-
-# ============================================================
-# LAUNCH
-# ============================================================
 
 if __name__ == "__main__":
 

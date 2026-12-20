@@ -558,17 +558,12 @@ allowed_origins = [
     "http://localhost:5174",
     "http://localhost:5175",
 ]
+frontend_urls = os.getenv("FRONTEND_URL", "")
 
-frontend_url = os.getenv(
-    "FRONTEND_URL"
-)
-
-if frontend_url:
-
-    allowed_origins.append(
-        frontend_url.rstrip("/")
-    )
-
+for url in frontend_urls.split(","):
+    origin = url.strip().rstrip("/")
+    if origin and origin not in allowed_origins:
+        allowed_origins.append(origin)
 
 api.add_middleware(
     CORSMiddleware,
